@@ -177,19 +177,20 @@ def make_item_price(item, item_price, price_list):
 
 
 @frappe.whitelist()
-def change_item_code_from_medication(item_code, doc):
+def change_item_code_from_medication(item_code: str, doc: str) -> None:
 	doc = frappe._dict(json.loads(doc))
 
 	if frappe.db.exists("Item", {"item_code": item_code}):
 		frappe.throw(_("Item with Item Code {0} already exists").format(item_code))
 	else:
+		frappe.has_permission("Medication", "write", doc.name, throw=True)
 		rename_doc("Item", doc.item_code, item_code, ignore_permissions=True)
 		frappe.db.set_value("Medication", doc.name, "item_code", item_code)
 	return
 
 
 @frappe.whitelist()
-def get_children(parent=None, is_root=False, **filters):
+def get_children(parent: str | None = None, is_root: bool = False, **filters):
 	if not parent or parent == "Medication":
 		frappe.msgprint(_("Please select a Medication"))
 		return

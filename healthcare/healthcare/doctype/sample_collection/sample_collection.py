@@ -5,12 +5,23 @@
 import json
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
 from frappe.utils import now_datetime
 
-from healthcare.healthcare.doctype.observation.observation import add_observation
+from healthcare.healthcare.doctype.observation.observation import new_observation
+from healthcare.healthcare.doctype.observation.observation_consumables import (
+	set_stock_qty,
+	set_warehouse,
+)
 from healthcare.healthcare.doctype.observation_template.observation_template import (
 	get_observation_template_details,
+)
+from healthcare.healthcare.doctype.sample_collection.collection_consumables import (
+	consumable_key,
+	issue_collection,
+	record_consumables,
+	validate_issued_rows,
 )
 
 
@@ -57,14 +68,20 @@ class SampleCollection(Document):
 						obs.status = "Collected"
 
 		self.status = get_collection_status(self.observation_sample_collection)
+		if self.consume_stock:
+			set_warehouse(self, "collection_point")
+		set_stock_qty(self)
+		validate_issued_rows(self)
 
-	# def before_submit(self):
-	# 	if [sample for sample in self.observation_sample_collection if sample.status != "Collected"]:
-	# 		frappe.throw(
-	# 			msg=_("Cannot Submit, not all samples are marked as 'Collected'."), title=_("Not Allowed")
-	# 		)
+	def before_submit(self):
+		if [sample for sample in self.observation_sample_collection if sample.status != "Collected"]:
+			frappe.throw(
+				msg=_("Cannot Submit, not all samples are marked as 'Collected'."), title=_("Not Allowed")
+			)
 
 	def on_submit(self):
+		# Anything collected but not yet issued, such as after a skipped review.
+		issue_collection(self)
 		if self.observation_sample_collection:
 			for obs in self.observation_sample_collection:
 				if obs.get("service_request"):
@@ -94,13 +111,42 @@ def create_observation(
 	sample_collection: str,
 	component_observations: str | None = None,
 	child_name: str | None = None,
+	collect_action: str | None = None,
 ) -> None:
+	"""`collect_action` is the same for every call one Mark Collected makes."""
+	frappe.has_permission("Sample Collection", "write", sample_collection, throw=True)
 	insert_observation(
 		selected=selected,
 		sample_collection=sample_collection,
 		component_observations=component_observations,
 		child_name=child_name,
+		collect_action=collect_action,
 	)
+
+
+@frappe.whitelist()
+def preview_collect(sample_collection: str, selected: str, collect_action: str) -> list[dict]:
+	"""What collecting `selected` would record, for the review that confirms the collect."""
+	frappe.has_permission("Sample Collection", "write", sample_collection, throw=True)
+	if not frappe.db.get_value("Sample Collection", sample_collection, "consume_stock"):
+		return []
+	context = frappe._dict(selected=json.loads(selected), comp_obs_ref={})
+	rows = record_consumables(sample_collection, collected_entries(context), collect_action, dry_run=True)
+	return [
+		{
+			"row_name": consumable_key(row),
+			"item_code": row.item_code,
+			"consumed_at": row.consumed_at,
+			"qty": row.qty,
+			"uom": row.uom,
+			"suggested_qty": row.suggested_qty,
+			# Which container: two tubes of one kind would otherwise look alike.
+			"sample": row.sample,
+			"medical_department": row.medical_department,
+			"container_closure_color": row.container_closure_color,
+		}
+		for row in rows
+	]
 
 
 def insert_observation(
@@ -108,14 +154,20 @@ def insert_observation(
 	sample_collection: str,
 	component_observations: str | None = None,
 	child_name: str | None = None,
+	collect_action: str | None = None,
 ) -> None:
 	try:
 		context = build_context(selected, sample_collection, component_observations, child_name)
 		context.comp_obs_ref = create_specimen(
-			context.sample_col.get("patient"), context.selected, context.component_observations
+			context.sample_col.get("patient"),
+			context.selected,
+			context.component_observations,
+			sample_collection,
 		)
+		collected = collected_entries(context)
 		for obs in context.selected:
 			collect_row(context, obs)
+		record_consumables(sample_collection, collected, collect_action)
 		update_child_status(context)
 		update_collection_status(context)
 	except Exception as exception:
@@ -139,10 +191,35 @@ def build_context(selected, sample_collection, component_observations, child_nam
 	context.sample_col = frappe.db.get_value(
 		"Sample Collection",
 		sample_collection,
-		["reference_name", "reference_doc", "patient", "referring_practitioner", "company"],
+		["reference_name", "reference_doc", "patient", "referring_practitioner", "company", "docstatus"],
 		as_dict=1,
 	)
+	if context.sample_col.docstatus != 0:
+		frappe.throw(_("Samples can only be collected on a draft Sample Collection"))
+	context.child_practitioner = (
+		frappe.db.get_value("Observation Sample Collection", child_name, "practitioner")
+		if child_name
+		else None
+	)
 	return context
+
+
+def collected_entries(context):
+	"""The templates this action takes a sample for, each with its specimen."""
+	entries = []
+	for sel in context.selected:
+		if sel.get("status") != "Open":
+			continue
+		if not sel.get("has_component"):
+			entries.append(sel)
+		elif sel.get("component_observations"):
+			entries.extend(json.loads(sel.get("component_observations")))
+
+	ref = context.comp_obs_ref
+	return [
+		{**entry, "specimen": ref.get(entry.get("name")) or ref.get(entry.get("observation_template"))}
+		for entry in entries
+	]
 
 
 def collect_row(context, obs):
@@ -158,7 +235,7 @@ def collect_row(context, obs):
 def collect_sample(context, obs):
 	# A nested leaf has no real row name, so it falls back to its
 	# observation_template instead of idx, which isn't unique across levels.
-	observation = add_observation(
+	observation = new_observation(
 		patient=context.sample_col.get("patient"),
 		template=obs.get("observation_template"),
 		doc="Sample Collection",
@@ -168,7 +245,7 @@ def collect_sample(context, obs):
 		specimen=context.comp_obs_ref.get(obs.get("name"))
 		or context.comp_obs_ref.get(obs.get("observation_template")),
 		invoice=invoice(context),
-		practitioner=context.sample_col.get("referring_practitioner"),
+		practitioner=sample_practitioner(context, obs),
 		child=obs.get("reference_child") or "",
 		service_request=obs.get("service_request"),
 	)
@@ -191,7 +268,7 @@ def collect_components(context, obs):
 		specimen = context.comp_obs_ref.get(comp.get("observation_template")) or context.comp_obs_ref.get(
 			obs.get("name")
 		)
-		observation = add_observation(
+		observation = new_observation(
 			patient=context.sample_col.get("patient"),
 			template=comp.get("observation_template"),
 			doc="Sample Collection",
@@ -200,7 +277,7 @@ def collect_components(context, obs):
 			parent=obs.get("component_observation_parent"),
 			specimen=specimen,
 			invoice=invoice(context),
-			practitioner=context.sample_col.get("referring_practitioner"),
+			practitioner=sample_practitioner(context, obs),
 			child=obs.get("reference_child") or "",
 			service_request=obs.get("service_request"),
 		)
@@ -346,6 +423,14 @@ def invoice(context):
 	return None
 
 
+def sample_practitioner(context, obs):
+	return (
+		obs.get("practitioner")
+		or context.get("child_practitioner")
+		or context.sample_col.get("referring_practitioner")
+	)
+
+
 def publish_progress(sample_collection):
 	frappe.publish_realtime(
 		event="observation_creation_progress",
@@ -355,7 +440,7 @@ def publish_progress(sample_collection):
 	)
 
 
-def create_specimen(patient, selected, component_observations):
+def create_specimen(patient, selected, component_observations, sample_collection=None):
 	# Nested leaves have no real row name, so they're referenced back by
 	# observation_template, not idx (not unique across nesting levels).
 	groups = {}
@@ -386,6 +471,7 @@ def create_specimen(patient, selected, component_observations):
 		specimen = frappe.new_doc("Specimen")
 		specimen.received_time = now_datetime()
 		specimen.patient = patient
+		specimen.sample_collection = sample_collection
 		specimen.specimen_type = groups[gr][0].get("sample") or groups[gr][0].get("sample_type")
 		specimen.save()
 		for sub_grp in groups[gr]:
@@ -447,7 +533,7 @@ def create_component_observations(
 		if not comp.get("has_component"):
 			continue
 
-		observation_name = add_observation(
+		observation_name = new_observation(
 			patient=patient,
 			template=comp.get("observation_template"),
 			company=company,

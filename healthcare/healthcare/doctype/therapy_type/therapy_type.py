@@ -81,7 +81,9 @@ class TherapyType(Document):
 			ch.idx = last_idx + i + 1
 
 	def get_exercises_for_body_parts(self):
-		body_parts = [entry.body_part for entry in self.therapy_for]
+		body_parts = [entry.body_part for entry in (self.get("therapy_for") or []) if entry.body_part]
+		if not body_parts:
+			frappe.throw(_("Please select at least one body part in Therapy For before adding exercises."))
 
 		exercises = frappe.db.sql(
 			"""
@@ -129,12 +131,14 @@ def create_item_from_therapy(doc):
 
 
 @frappe.whitelist()
-def change_item_code_from_therapy(item_code, doc):
+def change_item_code_from_therapy(item_code: str, doc: str) -> None:
 	doc = frappe._dict(json.loads(doc))
 
 	if frappe.db.exists("Item", {"item_code": item_code}):
 		frappe.throw(_("Item with Item Code {0} already exists").format(item_code))
 	else:
-		rename_doc("Item", doc.item, item_code, ignore_permissions=True)
+		frappe.has_permission("Therapy Type", "write", doc.name, throw=True)
+		item = frappe.db.get_value("Therapy Type", doc.name, "item")
+		rename_doc("Item", item, item_code, ignore_permissions=True)
 		frappe.db.set_value("Therapy Type", doc.name, "item_code", item_code)
 	return

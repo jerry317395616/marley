@@ -3,6 +3,7 @@ from datetime import datetime
 
 import frappe
 from frappe import _
+from frappe.model.document import Document
 from frappe.query_builder import Order
 from frappe.utils import get_datetime, get_time, getdate
 
@@ -72,7 +73,7 @@ def get_departments():
 
 
 @frappe.whitelist()
-def get_practitioners(department):
+def get_practitioners(department: str):
 	return frappe.db.get_all(
 		"Healthcare Practitioner",
 		filters={"department": department, "show_in_portal": 1},
@@ -95,7 +96,7 @@ def get_settings():
 
 
 @frappe.whitelist()
-def get_slots(practitioner, date):
+def get_slots(practitioner: str | None, date: str | None):
 	date = getdate() if date in ["undefined", "", "null"] else getdate(date)
 	practitioner = None if practitioner in ["undefined", "", "null"] else practitioner
 
@@ -142,7 +143,9 @@ def get_slots(practitioner, date):
 
 
 @frappe.whitelist()
-def make_appointment(practitioner, patient, date, slot):
+def make_appointment(practitioner: str, patient: str, date: str, slot: str) -> Document:
+	if patient not in get_patients_with_relations():
+		frappe.throw(_("You cannot book an appointment for {0}").format(patient), frappe.PermissionError)
 	doc = frappe.new_doc("Patient Appointment")
 	doc.appointment_type = frappe.db.get_single_value("Healthcare Settings", "default_appointment_type")
 	doc.appointment_for = frappe.db.get_value("Appointment Type", doc.appointment_type, "allow_booking_for")
@@ -190,7 +193,7 @@ def make_appointment(practitioner, patient, date, slot):
 
 
 @frappe.whitelist()
-def get_fees(practitioner=None, date=None):
+def get_fees(practitioner: str | None = None, date: str | None = None):
 	if not (practitioner or date):
 		return
 
@@ -612,17 +615,26 @@ def validate_currency(payment_gateway, currency):
 	controller().validate_transaction_currency(currency)
 
 
-@frappe.whitelist()
+def get_own_appointment_patient(doctype: str, docname: str) -> str:
+	if doctype != "Patient Appointment":
+		frappe.throw(_("Online payment is only available for appointments."), frappe.PermissionError)
+	patient = frappe.db.get_value("Patient Appointment", docname, "patient")
+	if not patient or patient not in get_patients_with_relations():
+		frappe.throw(_("You cannot pay for this appointment."), frappe.PermissionError)
+	return patient
+
+
+@frappe.whitelist(methods=["POST"])
 def get_payment_link(
-	doctype,
-	docname,
-	title,
-	amount,
-	total_amount,
-	currency,
-	patient,
-	redirect_to,
+	doctype: str,
+	docname: str,
+	title: str,
+	amount: float,
+	total_amount: float,
+	currency: str,
+	redirect_to: str,
 ):
+	patient = get_own_appointment_patient(doctype, docname)
 	payment_gateway = get_payment_gateway()
 	amount_with_gst = total_amount if total_amount != amount else 0
 

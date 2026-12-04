@@ -17,7 +17,7 @@ from healthcare.tests.utils import HealthcareTestSuite
 class TestNursingCarePlan(HealthcareTestSuite):
 	def setUp(self):
 		super().setUp()
-		self.patient = frappe.get_list("Patient", pluck="name")[0]
+		self.patient = "_Test Patient"
 		frappe.db.delete("Nursing Care Plan", {"patient": self.patient})
 
 	def start(self, goal="Reports pain 3/10 or less at rest"):
@@ -70,6 +70,25 @@ class TestNursingCarePlan(HealthcareTestSuite):
 		ip_record = create_inpatient(self.patient)
 		ip_record.status = "Discharged"
 		ip_record.save(ignore_permissions=True)
+
+		care_plan = frappe.get_doc(
+			{
+				"doctype": "Nursing Care Plan",
+				"patient": self.patient,
+				"inpatient_record": ip_record.name,
+				"goals": [{"goal": "Patient remains comfortable"}],
+			}
+		)
+
+		self.assertRaises(frappe.ValidationError, care_plan.insert)
+
+	def test_plan_cannot_be_linked_to_another_patients_admission(self):
+		other_patients = frappe.get_list(
+			"Patient", filters={"name": ["!=", self.patient]}, pluck="name", limit=1
+		)
+		other_patient = other_patients[0]
+		ip_record = create_inpatient(other_patient)
+		ip_record.insert(ignore_permissions=True)
 
 		care_plan = frappe.get_doc(
 			{

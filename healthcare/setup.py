@@ -346,8 +346,31 @@ def create_custom_records():
 	create_clinical_note_types()
 	setup_patient_history_settings()
 	setup_service_request_masters()
+	setup_code_systems()
 	setup_order_status_codes()
 	setup_observation_reference_types()
+	create_procedure_safety_questions()
+
+
+def create_procedure_safety_questions():
+	settings = frappe.get_single("Healthcare Settings")
+	if settings.procedure_safety_questions:
+		return
+	for section, question in get_procedure_safety_questions():
+		settings.append("procedure_safety_questions", {"section": section, "question": question})
+	settings.flags.ignore_mandatory = True
+	settings.save(ignore_permissions=True)
+
+
+def get_procedure_safety_questions():
+	return [
+		("Identity and Consent", _("Patient identity confirmed with two identifiers")),
+		("Identity and Consent", _("Procedure and site confirmed with the patient")),
+		("Identity and Consent", _("Consent form signed")),
+		("Patient", _("Known allergies checked")),
+		("Patient", _("Blood thinners checked")),
+		("Patient", _("Patient feels well today")),
+	]
 
 
 def create_medical_departments():
@@ -1329,7 +1352,13 @@ def get_patient_history_config():
 	}
 
 
-def setup_code_sysem_for_version():
+def setup_code_systems():
+	setup_code_system_for_version()
+	setup_non_fhir_code_systems()
+	setup_fhir_code_systems()
+
+
+def setup_code_system_for_version():
 	records = [
 		{
 			"doctype": "Code System",
@@ -1376,7 +1405,6 @@ def setup_non_fhir_code_systems():
 			"experimental": 0,
 			"immutable": 0,
 			"custom": 0,
-			"version": "5.0.0-FHIRVersion",
 		},
 		{
 			"doctype": "Code System",
@@ -1388,7 +1416,6 @@ def setup_non_fhir_code_systems():
 			"experimental": 0,
 			"immutable": 0,
 			"custom": 0,
-			"version": "5.0.0-FHIRVersion",
 		},
 		{
 			"doctype": "Code System",
@@ -1400,7 +1427,6 @@ def setup_non_fhir_code_systems():
 			"experimental": 0,
 			"immutable": 0,
 			"custom": 0,
-			"version": "5.0.0-FHIRVersion",
 		},
 		{
 			"doctype": "Code System",
@@ -1412,7 +1438,6 @@ def setup_non_fhir_code_systems():
 			"experimental": 0,
 			"immutable": 0,
 			"custom": 0,
-			"version": "5.0.0-FHIRVersion",
 		},
 		{
 			"doctype": "Code System",
@@ -1424,7 +1449,6 @@ def setup_non_fhir_code_systems():
 			"experimental": 0,
 			"immutable": 0,
 			"custom": 0,
-			"version": "5.0.0-FHIRVersion",
 		},
 		{
 			"doctype": "Code System",
@@ -1436,7 +1460,6 @@ def setup_non_fhir_code_systems():
 			"experimental": 0,
 			"immutable": 0,
 			"custom": 0,
-			"version": "5.0.0-FHIRVersion",
 		},
 		{
 			"doctype": "Code System",
@@ -1448,7 +1471,6 @@ def setup_non_fhir_code_systems():
 			"experimental": 0,
 			"immutable": 0,
 			"custom": 0,
-			"version": "5.0.0-FHIRVersion",
 		},
 	]
 	insert_record(code_systems)

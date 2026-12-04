@@ -158,7 +158,9 @@ def set_total_amount(doc):
 
 
 @frappe.whitelist()
-def create_ip_from_treatment_counselling(admission_order, treatment_counselling):
+def create_ip_from_treatment_counselling(admission_order: str | dict, treatment_counselling: str) -> None:
+	frappe.has_permission("Treatment Counselling", "write", treatment_counselling, throw=True)
+	frappe.has_permission("Inpatient Record", "create", throw=True)
 	ip_name = create_inpatient_record(admission_order)
 	frappe.db.set_value(
 		"Treatment Counselling",
@@ -168,7 +170,7 @@ def create_ip_from_treatment_counselling(admission_order, treatment_counselling)
 
 
 @frappe.whitelist()
-def create_payment_entry(treatment_counselling):
+def create_payment_entry(treatment_counselling: str):
 	treatment_counselling_doc = frappe.get_doc("Treatment Counselling", treatment_counselling)
 	payment_entry_doc = frappe.new_doc("Payment Entry")
 	payment_entry_doc.update(

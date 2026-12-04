@@ -7,6 +7,7 @@ import json
 
 import frappe
 from frappe import _
+from frappe.model.document import Document
 from frappe.query_builder import DocType, Field
 from frappe.query_builder.functions import IfNull
 from frappe.utils import cint, cstr, flt, get_link_to_form, getdate, time_diff_in_hours
@@ -24,7 +25,7 @@ from healthcare.healthcare.doctype.healthcare_settings.healthcare_settings impor
 	get_income_account,
 )
 from healthcare.healthcare.doctype.lab_test.lab_test import create_multiple
-from healthcare.healthcare.doctype.observation.observation import add_observation
+from healthcare.healthcare.doctype.observation.observation import new_observation
 from healthcare.healthcare.doctype.observation_template.observation_template import (
 	get_observation_template_details,
 )
@@ -32,8 +33,13 @@ from healthcare.healthcare.doctype.observation_template.observation_template imp
 
 @frappe.whitelist()
 def get_healthcare_services_to_invoice(
-	patient: str, customer: str, company: str, link_customer: bool = False
+	patient: str, customer: str, company: str, link_customer: bool | int | float | str = False
 ) -> list[dict]:
+	link_customer = bool(cint(link_customer))
+	frappe.has_permission("Sales Invoice", "create", throw=True)
+	frappe.has_permission("Patient", "read", patient, throw=True)
+	if link_customer:
+		frappe.has_permission("Patient", "write", patient, throw=True)
 	patient = frappe.get_doc("Patient", patient)
 	items_to_invoice = []
 	if patient:
@@ -906,10 +912,12 @@ def get_service_requests_to_invoice(patient, company):
 
 
 @frappe.whitelist()
-def get_appointment_billing_item_and_rate(doc):
+def get_appointment_billing_item_and_rate(doc: str | dict | Document):
 	if isinstance(doc, str):
 		doc = json.loads(doc)
 		doc = frappe.get_doc(doc)
+	elif isinstance(doc, dict):
+		doc = frappe._dict(doc)  # type validation turns a frappe._dict into a plain dict
 
 	service_item = None
 	practitioner_charge = None
@@ -1175,6 +1183,7 @@ def post_transfer_journal_entry_and_update_coverage(sales_invoice):
 
 		journal_entry.company = sales_invoice.company
 		journal_entry.posting_date = sales_invoice.posting_date
+		journal_entry.insurance_coverage = item.insurance_coverage
 
 		for account in jv_accounts:
 			journal_entry.append("accounts", account)
@@ -1286,7 +1295,7 @@ def manage_doc_for_appointment(dt_from_appointment, appointment, invoiced):
 
 
 @frappe.whitelist()
-def get_drugs_to_invoice(encounter, customer, link_customer=False):
+def get_drugs_to_invoice(encounter: str, customer: str | None, link_customer: bool = False):
 	encounter = frappe.get_doc("Patient Encounter", encounter)
 	if link_customer:
 		frappe.db.set_value("Patient", encounter.patient, "customer", customer)
@@ -1349,7 +1358,13 @@ def get_drugs_to_invoice(encounter, customer, link_customer=False):
 
 
 @frappe.whitelist()
-def get_children(doctype, parent=None, company=None, is_root=False, include_disabled=False):
+def get_children(
+	doctype: str,
+	parent: str | None = None,
+	company: str | None = None,
+	is_root: bool = False,
+	include_disabled: bool | str = False,
+):
 	if isinstance(include_disabled, str):
 		include_disabled = json.loads(include_disabled)
 
@@ -1400,11 +1415,14 @@ def get_children(doctype, parent=None, company=None, is_root=False, include_disa
 
 
 @frappe.whitelist()
-def get_patient_vitals(patient, from_date=None, to_date=None):
+def get_patient_vitals(
+	patient: str, from_date: str | None = None, to_date: str | None = None
+) -> list | bool | None:
 	if not patient:
 		return
 
-	vitals = frappe.db.get_all(
+	frappe.has_permission("Patient", "read", patient, throw=True)
+	vitals = frappe.get_list(
 		"Vital Signs",
 		filters={"docstatus": 1, "patient": patient},
 		order_by="signs_date, signs_time",
@@ -1417,8 +1435,9 @@ def get_patient_vitals(patient, from_date=None, to_date=None):
 
 
 @frappe.whitelist()
-def render_docs_as_html(docs):
+def render_docs_as_html(docs: str | list):
 	# docs key value pair {doctype: docname}
+	docs = frappe.parse_json(docs)
 	docs_html = "<div class='col-md-12 col-sm-12 text-muted'>"
 	for doc in docs:
 		docs_html += render_doc_as_html(doc["doctype"], doc["docname"])["html"] + "<br/>"
@@ -1426,10 +1445,11 @@ def render_docs_as_html(docs):
 
 
 @frappe.whitelist()
-def render_doc_as_html(doctype, docname, exclude_fields=None):
+def render_doc_as_html(doctype: str, docname: str, exclude_fields: str | list | None = None) -> dict:
 	"""
 	Render document as HTML
 	"""
+	frappe.has_permission(doctype, "read", docname, throw=True)
 	exclude_fields = exclude_fields or []
 	doc = frappe.get_doc(doctype, docname)
 	meta = frappe.get_meta(doctype)
@@ -1587,6 +1607,17 @@ def create_healthcare_service_unit_tree_root(doc, method=None):
 	insert_record(record)
 
 
+def validate_sessions(doc, table, label=None):
+	"""Validate that each row in a child table has at least one session."""
+	for row in doc.get(table) or []:
+		if cint(row.no_of_sessions) < 1:
+			if label:
+				message = _("Row #{0} ({1}): Number of Sessions should be at least 1").format(row.idx, label)
+			else:
+				message = _("Row #{0}: Number of Sessions should be at least 1").format(row.idx)
+			frappe.throw(message)
+
+
 def validate_nursing_tasks(document):
 	if not frappe.db.get_single_value("Healthcare Settings", "validate_nursing_checklists"):
 		return True
@@ -1608,7 +1639,7 @@ def validate_nursing_tasks(document):
 
 
 @frappe.whitelist()
-def get_medical_codes(template_dt, template_dn, code_standard=None):
+def get_medical_codes(template_dt: str, template_dn: str, code_standard: str | None = None):
 	"""returns codification table from templates"""
 	filters = {"parent": template_dn, "parenttype": template_dt}
 
@@ -1766,7 +1797,7 @@ def insert_observation_and_sample_collection(
 		# non-sample children to parent - its sample side is chained later.
 		current_parent_observation = None
 		if parent_observation is None or non_sample_reqd_component_obs:
-			current_parent_observation = add_observation(
+			current_parent_observation = new_observation(
 				patient=patient,
 				template=grp.get("name"),
 				company=doc.company,
@@ -1802,7 +1833,7 @@ def insert_observation_and_sample_collection(
 					continue
 				if comp_has_component:
 					# Pure non-sample sub-panel - never chained elsewhere.
-					sub_observation = add_observation(
+					sub_observation = new_observation(
 						patient=patient,
 						template=comp,
 						company=doc.company,
@@ -1823,7 +1854,7 @@ def insert_observation_and_sample_collection(
 						},
 					)
 				else:
-					add_observation(
+					new_observation(
 						patient=patient,
 						template=comp,
 						company=doc.company,
@@ -1865,7 +1896,7 @@ def insert_observation_and_sample_collection(
 		diag_report_required = True
 		# create observation for non sample_collection_reqd individual templates
 		if not grp.get("sample_collection_required"):
-			add_observation(
+			new_observation(
 				patient=patient,
 				template=grp.get("name"),
 				company=doc.company,
@@ -1918,13 +1949,13 @@ def create_non_sample_observations(template, parent_observation, observation_kwa
 		comp_has_component = frappe.db.get_value("Observation Template", comp, "has_component")
 		if comp_has_component and has_sample_required_component(comp):
 			continue
-		observation_name = add_observation(template=comp, parent=parent_observation, **observation_kwargs)
+		observation_name = new_observation(template=comp, parent=parent_observation, **observation_kwargs)
 		if comp_has_component:
 			create_non_sample_observations(comp, observation_name, observation_kwargs)
 
 
 @frappe.whitelist()
-def generate_barcodes(in_val):
+def generate_barcodes(in_val: str | int):
 	from io import BytesIO
 
 	from barcode import Code128

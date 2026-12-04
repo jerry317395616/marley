@@ -3,6 +3,7 @@
 
 
 import json
+from datetime import datetime
 from math import floor
 
 import frappe
@@ -28,10 +29,7 @@ from healthcare.healthcare.doctype.nursing_task.nursing_task import NursingTask
 from healthcare.healthcare.doctype.patient_insurance_coverage.patient_insurance_coverage import (
 	make_insurance_coverage as generate_insurance_coverage,
 )
-from healthcare.healthcare.utils import (
-	get_appointment_billing_item_and_rate,
-	validate_nursing_tasks,
-)
+from healthcare.healthcare.utils import validate_nursing_tasks
 
 
 class InpatientRecord(Document):
@@ -116,7 +114,14 @@ class InpatientRecord(Document):
 			frappe.throw(msg)
 
 	@frappe.whitelist()
-	def admit(self, service_unit, check_in, expected_discharge=None, currency=None, price_list=None):
+	def admit(
+		self,
+		service_unit: str,
+		check_in: str | datetime,
+		expected_discharge: str | datetime | None = None,
+		currency: str | None = None,
+		price_list: str | None = None,
+	):
 		admit_patient(self, service_unit, check_in, expected_discharge, currency, price_list)
 		create_orders_from_treatment_counselling(self)
 
@@ -125,7 +130,13 @@ class InpatientRecord(Document):
 		discharge_patient(self)
 
 	@frappe.whitelist()
-	def transfer(self, service_unit, check_in, leave_from=None, txred=0):
+	def transfer(
+		self,
+		service_unit: str | None,
+		check_in: str | datetime,
+		leave_from: str | None = None,
+		txred: int = 0,
+	):
 		if leave_from:
 			patient_leave_service_unit(self, check_in, leave_from)
 		if service_unit:
@@ -315,20 +326,19 @@ class InpatientRecord(Document):
 				frappe.throw(_("Claim already created for all Inpatient Occupancies"))
 
 	def make_insurance_coverage(self, service_unit_type, qty):
-		billing_detail = get_appointment_billing_item_and_rate(self)
 		return generate_insurance_coverage(
 			patient=self.patient,
 			policy=self.insurance_policy,
 			company=self.company,
 			template_dt="Healthcare Service Unit Type",
 			template_dn=service_unit_type,
-			item_code=billing_detail.get("service_item"),
 			qty=qty,
 		)
 
 
 @frappe.whitelist()
-def schedule_inpatient(admission_order):
+def schedule_inpatient(admission_order: str | dict) -> None:
+	frappe.has_permission("Inpatient Record", "create", throw=True)
 	if isinstance(admission_order, str):
 		admission_order = json.loads(admission_order)  # admission order via Encounter
 
@@ -384,7 +394,6 @@ def create_inpatient_record(admission_order):
 		set_ip_child_records(inpatient_record, "procedure_prescription", encounter.procedure_prescription)
 
 	if encounter and encounter.therapies:  # Therapies
-		inpatient_record.therapy_plan = encounter.therapy_plan
 		set_ip_child_records(inpatient_record, "therapies", encounter.therapies)
 
 	inpatient_record.insurance_policy = encounter.insurance_policy
@@ -394,11 +403,12 @@ def create_inpatient_record(admission_order):
 
 
 @frappe.whitelist()
-def schedule_discharge(discharge_order: str):
+def schedule_discharge(discharge_order: str) -> None:
 	discharge_order = json.loads(discharge_order)
 	inpatient_record_id = frappe.db.get_value("Patient", discharge_order["patient"], "inpatient_record")
 
 	if inpatient_record_id:
+		frappe.has_permission("Inpatient Record", "write", inpatient_record_id, throw=True)
 		inpatient_record = frappe.get_doc("Inpatient Record", inpatient_record_id)
 
 		set_details_from_ip_order(inpatient_record, discharge_order)
@@ -474,6 +484,9 @@ def close_active_nursing_care_plans(inpatient_record):
 
 	for plan_name in active_plans:
 		plan = frappe.get_doc("Nursing Care Plan", plan_name)
+		if plan.patient != inpatient_record.patient:
+			# Legacy mismatches must not block discharge or retain the wrong admission.
+			plan.inpatient_record = None
 		plan.status = "Closed"
 		plan.save(ignore_permissions=True)
 
@@ -701,7 +714,8 @@ def is_service_unit_billable(service_unit):
 
 
 @frappe.whitelist()
-def set_ip_order_cancelled(inpatient_record, reason, encounter=None):
+def set_ip_order_cancelled(inpatient_record: str, reason: str, encounter: str | None = None) -> None:
+	frappe.has_permission("Inpatient Record", "write", inpatient_record, throw=True)
 	inpatient_record = frappe.get_doc("Inpatient Record", inpatient_record)
 	if inpatient_record.status == "Admission Scheduled":
 		inpatient_record.status = "Cancelled"
@@ -715,7 +729,7 @@ def set_ip_order_cancelled(inpatient_record, reason, encounter=None):
 
 
 @frappe.whitelist()
-def cancel_amend_treatment_counselling(args, treatment_counselling):
+def cancel_amend_treatment_counselling(args: str | dict, treatment_counselling: str):
 	if isinstance(args, str):
 		args = json.loads(args)
 	tpc_doc = frappe.get_doc("Treatment Counselling", treatment_counselling)
@@ -748,7 +762,7 @@ def make_discharge_summary(
 
 
 @frappe.whitelist()
-def create_treatment_counselling(ip_order):
+def create_treatment_counselling(ip_order: str | dict):
 	if isinstance(ip_order, str):
 		ip_order = json.loads(ip_order)
 	financial_counselling = frappe.new_doc("Treatment Counselling")
@@ -759,8 +773,8 @@ def create_treatment_counselling(ip_order):
 
 
 @frappe.whitelist()
-def create_stock_entry(items, inpatient_record):
-	items = json.loads(items)
+def create_stock_entry(items: str | list, inpatient_record: str):
+	items = frappe.parse_json(items)
 	ip_record_doc = frappe.get_doc("Inpatient Record", inpatient_record)
 	stock_entry = frappe.new_doc("Stock Entry")
 
@@ -840,7 +854,14 @@ def validate_incomplete_service_requests(inpatient_record):
 		"patient": inpatient_record.patient,
 		"inpatient_record": inpatient_record.name,
 		"docstatus": 1,
-		"status": ["not in", ["Completed"]],
+		"status": [
+			"not in",
+			[
+				"completed-Request Status",
+				"revoked-Request Status",
+				"entered-in-error-Request Status",
+			],
+		],
 	}
 
 	service_requests = frappe.db.get_list("Service Request", filters=filters, pluck="name")

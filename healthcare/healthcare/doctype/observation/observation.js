@@ -2,7 +2,15 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on("Observation", {
+	onload: function (frm) {
+		frm._saved_patient_for_template = frm.doc.patient;
+	},
 	refresh: function (frm) {
+		if (frm._saved_patient_for_template === undefined) {
+			frm._saved_patient_for_template = frm.doc.patient;
+		}
+		frm._selected_result_template = frm.doc.result_template;
+		frm._selected_interpretation_template = frm.doc.interpretation_template;
 		frm.set_query("patient", function () {
 			return {
 				filters: { status: ["!=", "Disabled"] },
@@ -19,12 +27,17 @@ frappe.ui.form.on("Observation", {
 			};
 		});
 
-		render_period_control(frm);
-	},
-	onload_post_render: function (frm) {
+		set_service_unit_query(frm);
+		healthcare.ConsumablesReview.set_batch_query(frm);
+		healthcare.ConsumablesReview.ask_once_before_submit(frm);
 		frm.trigger("set_result_control");
 	},
-
+	after_save: function (frm) {
+		frm._saved_patient_for_template = frm.doc.patient;
+	},
+	before_save: function () {
+		return frappe.after_ajax();
+	},
 	permitted_data_type: function (frm) {
 		frm.trigger("set_result_control");
 	},
@@ -70,8 +83,90 @@ frappe.ui.form.on("Observation", {
 
 	observation_template: function (frm) {
 		get_medical_codes(frm);
+		set_service_unit_query(frm);
+	},
+	result_template: function (frm) {
+		apply_imaging_template(frm, "result_template", "result");
+	},
+	interpretation_template: function (frm) {
+		apply_imaging_template(frm, "interpretation_template", "result_interpretation");
+	},
+	service_request: function (frm) {
+		set_service_unit_query(frm);
 	},
 });
+
+function apply_imaging_template(frm, template_field, result_field) {
+	const selected_key = `_selected_${template_field}`;
+	const selected = frm.doc[template_field];
+	const selected_patient = frm.doc.patient;
+	const previous = frm[selected_key];
+	if (selected === previous) return;
+	const change_key = `_change_${template_field}`;
+	const change_id = (frm[change_key] || 0) + 1;
+	frm[change_key] = change_id;
+	const is_current = () =>
+		frm[change_key] === change_id && frm.doc[template_field] === selected;
+
+	const restore_selection = () => {
+		if (!is_current()) return;
+		frm[selected_key] = previous;
+		frm.set_value(template_field, previous || "");
+	};
+
+	if (!selected || !frm.doc.patient || frm.doc.observation_category !== "Imaging") {
+		frm[selected_key] = selected;
+		return;
+	}
+	if (!frm.is_new() && frm.doc.patient !== frm._saved_patient_for_template) {
+		frappe.msgprint(
+			__("Save the Patient change before selecting a report template."),
+		);
+		restore_selection();
+		return;
+	}
+
+	const render_selected = () => {
+		if (!is_current()) return;
+		if (
+			!frm.is_new() &&
+			(frm.doc.patient !== selected_patient ||
+				frm._saved_patient_for_template !== selected_patient)
+		) {
+			restore_selection();
+			return;
+		}
+		if (frm.is_new()) {
+			// before_insert renders the chosen template when its result is empty.
+			frm[selected_key] = selected;
+			if (frm.doc[result_field]) frm.set_value(result_field, "");
+			return;
+		}
+		frappe.call({
+			method: "healthcare.healthcare.doctype.observation.observation.get_observation_result_template",
+			args: { template_name: selected, observation: frm.doc.name },
+			callback: r => {
+				if (!is_current()) return;
+				if (
+					frm.doc.patient !== selected_patient ||
+					frm._saved_patient_for_template !== selected_patient
+				) {
+					restore_selection();
+					return;
+				}
+				if (r.exc) {
+					restore_selection();
+					return;
+				}
+				frm[selected_key] = selected;
+				frm.set_value(result_field, r.message || "");
+			},
+			error: restore_selection,
+		});
+	};
+
+	render_selected();
+}
 
 // Destroys the current "result" control and replaces it with a freshly
 // constructed one of the right type, in the same spot in the layout.
@@ -79,8 +174,11 @@ frappe.ui.form.on("Observation", {
 // set_result_control above.
 var rebuild_result_control = function (frm, fieldtype, options) {
 	const field = frm.fields_dict.result;
+	// Navigation rebinds df to the destination document, but keeps the widget.
+	const control_class = frappe.ui.form["Control" + fieldtype.replace(/ /g, "")];
 
 	if (
+		field.constructor === control_class &&
 		field.df.fieldtype === fieldtype &&
 		(field.df.options || "") === (options || "")
 	) {
@@ -92,22 +190,11 @@ var rebuild_result_control = function (frm, fieldtype, options) {
 	docfield.fieldtype = fieldtype;
 	docfield.options = options;
 
-	const $anchor = field.$wrapper;
-	const new_field = frappe.ui.form.make_control({
-		df: docfield,
-		doctype: frm.doctype,
-		docname: frm.docname,
-		parent: $("<div>"),
-		frm: frm,
-		doc: frm.doc,
-		render_input: true,
-	});
-	new_field.layout = frm.layout;
-	new_field.$wrapper.insertBefore($anchor);
-	$anchor.remove();
-
-	frm.fields_dict.result = new_field;
-	new_field.set_value(frm.doc.result);
+	frm.layout.replace_field("result", docfield, true);
+	const new_field = frm.fields_dict.result;
+	new_field.docname = frm.docname;
+	new_field.doc = frm.doc;
+	new_field.refresh();
 };
 
 // Renders two Datetime pickers in place of the (hidden) native result
@@ -222,3 +309,19 @@ var get_medical_codes = function (frm) {
 		frm.refresh_field("codification_table");
 	}
 };
+
+// Only units of the type that can perform this observation, such as a modality type.
+async function set_service_unit_query(frm) {
+	const { message: service_unit_type } = await frappe.call({
+		method: "healthcare.healthcare.doctype.observation.observation_consumables.get_service_unit_type",
+		args: {
+			observation_template: frm.doc.observation_template,
+			service_request: frm.doc.service_request,
+		},
+	});
+	frm.set_query("service_unit", () => {
+		const filters = { company: frm.doc.company, is_group: 0 };
+		if (service_unit_type) filters.service_unit_type = service_unit_type;
+		return { filters };
+	});
+}

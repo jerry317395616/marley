@@ -51,16 +51,13 @@ class ClinicalProcedureTemplate(Document):
 
 
 @frappe.whitelist()
-def get_item_details(args=None):
-	if not isinstance(args, dict):
-		args = json.loads(args)
-
+def get_item_details(item_code: str):
 	item = frappe.db.get_all(
-		"Item", filters={"disabled": 0, "name": args.get("item_code")}, fields=["stock_uom", "item_name"]
+		"Item", filters={"disabled": 0, "name": item_code}, fields=["stock_uom", "item_name"]
 	)
 
 	if not item:
-		frappe.throw(_("Item {0} is not active").format(args.get("item_code")))
+		frappe.throw(_("Item {0} is not active").format(item_code))
 
 	item = item[0]
 	ret = {
@@ -118,20 +115,27 @@ def make_item_price(item, item_price):
 
 
 @frappe.whitelist()
-def change_item_code_from_template(item_code, doc):
+def change_item_code_from_template(item_code: str, doc: str) -> None:
 	doc = frappe._dict(json.loads(doc))
 
 	if frappe.db.exists("Item", {"item_code": item_code}):
 		frappe.throw(_("Item with Item Code {0} already exists").format(item_code))
 	else:
-		rename_doc("Item", doc.item_code, item_code, ignore_permissions=True)
+		frappe.has_permission("Clinical Procedure Template", "write", doc.name, throw=True)
+		item = frappe.db.get_value("Clinical Procedure Template", doc.name, "item")
+		rename_doc("Item", item, item_code, ignore_permissions=True)
 		frappe.db.set_value("Clinical Procedure Template", doc.name, "item_code", item_code)
 	return
 
 
 def update_item_and_item_price(doc):
 	if doc.is_billable and doc.item:
-		item_name = doc.lab_test_name if doc.get("doctype") == "Lab Test Template" else doc.template
+		if doc.get("doctype") == "Lab Test Template":
+			item_name = doc.lab_test_name
+		elif doc.get("doctype") == "Observation Template":
+			item_name = doc.observation
+		else:
+			item_name = doc.template
 		rate = doc.lab_test_rate if doc.get("doctype") == "Lab Test Template" else doc.rate
 		item_group = doc.lab_test_group if doc.get("doctype") == "Lab Test Template" else doc.item_group
 

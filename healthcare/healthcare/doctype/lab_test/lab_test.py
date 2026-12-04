@@ -9,7 +9,7 @@ from frappe.utils import get_link_to_form, getdate, now_datetime
 
 from healthcare.healthcare.doctype.nursing_task.nursing_task import NursingTask
 from healthcare.healthcare.doctype.service_request.service_request import (
-	set_service_request_status,
+	update_service_request_status,
 )
 
 
@@ -27,12 +27,12 @@ class LabTest(Document):
 		self.db_set("status", "Completed")
 
 		if self.service_request:
-			set_service_request_status(self.service_request, "completed-Request Status")
+			update_service_request_status(self.service_request, "completed-Request Status")
 
 	def on_cancel(self):
 		self.db_set("status", "Cancelled")
 		if self.service_request:
-			set_service_request_status(self.service_request, "active-Request Status")
+			update_service_request_status(self.service_request, "active-Request Status")
 		self.reload()
 
 	def before_save(self):
@@ -127,13 +127,14 @@ def create_test_from_template(lab_test):
 
 
 @frappe.whitelist()
-def update_status(status, name):
+def update_status(status: str, name: str) -> None:
 	if name and status:
+		frappe.has_permission("Lab Test", "write", name, throw=True)
 		frappe.db.set_value("Lab Test", name, {"status": status, "approved_date": getdate()})
 
 
 @frappe.whitelist()
-def create_multiple(doctype, docname):
+def create_multiple(doctype: str, docname: str):
 	if not doctype or not docname:
 		frappe.throw(
 			_("Sales Invoice or Patient Encounter is required to create Lab Tests"),
@@ -422,7 +423,7 @@ def load_result_format(lab_test, template, prescription, invoice):
 
 
 @frappe.whitelist()
-def get_employee_by_user_id(user_id):
+def get_employee_by_user_id(user_id: str):
 	emp_id = frappe.db.exists("Employee", {"user_id": user_id})
 	if emp_id:
 		return frappe.get_doc("Employee", emp_id)
@@ -430,7 +431,8 @@ def get_employee_by_user_id(user_id):
 
 
 @frappe.whitelist()
-def get_lab_test_prescribed(patient):
+def get_lab_test_prescribed(patient: str) -> list[tuple]:
+	frappe.has_permission("Patient", "read", patient, throw=True)
 	sr = frappe.qb.DocType("Service Request")
 	return (
 		frappe.qb.from_(sr)

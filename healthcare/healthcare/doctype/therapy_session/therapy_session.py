@@ -16,7 +16,7 @@ from healthcare.healthcare.doctype.healthcare_settings.healthcare_settings impor
 )
 from healthcare.healthcare.doctype.nursing_task.nursing_task import NursingTask
 from healthcare.healthcare.doctype.service_request.service_request import (
-	set_service_request_status,
+	update_service_request_status,
 )
 from healthcare.healthcare.utils import validate_nursing_tasks
 
@@ -89,7 +89,7 @@ class TherapySession(Document):
 			if sessions_completed:
 				status = "completed-Request Status"
 
-			set_service_request_status(self.service_request, status)
+			update_service_request_status(self.service_request, status)
 
 	def create_nursing_tasks(self, post_event=True):
 		template = frappe.db.get_value("Therapy Type", self.therapy_type, "nursing_checklist_template")
@@ -158,7 +158,7 @@ class TherapySession(Document):
 
 
 @frappe.whitelist()
-def create_therapy_session(source_name, target_doc=None):
+def create_therapy_session(source_name: str, target_doc: str | dict | Document | None = None):
 	def set_missing_values(source, target):
 		therapy_type = frappe.get_doc("Therapy Type", source.therapy_type)
 		target.exercises = therapy_type.exercises
@@ -194,7 +194,7 @@ def create_therapy_session(source_name, target_doc=None):
 
 
 @frappe.whitelist()
-def invoice_therapy_session(source_name, target_doc=None):
+def invoice_therapy_session(source_name: str, target_doc: Document | str | None = None) -> Document:
 	def set_missing_values(source, target):
 		target.customer = frappe.db.get_value("Patient", source.patient, "customer")
 		target.due_date = getdate()
@@ -209,9 +209,10 @@ def invoice_therapy_session(source_name, target_doc=None):
 		{
 			"Therapy Session": {
 				"doctype": "Sales Invoice",
+				"field_no_map": ["naming_series"],
 				"field_map": [
 					["patient", "patient"],
-					["referring_practitioner", "practitioner"],
+					["practitioner", "ref_practitioner"],
 					["company", "company"],
 					["due_date", "start_date"],
 				],
