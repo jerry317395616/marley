@@ -39,6 +39,7 @@ class BootStrapTestData:
 		self.make_exercise_types()
 		self.make_therapy_types()
 		self.make_therapy_plan_templates()
+		self.make_therapy_package_prices()
 		self.make_medication_classes()
 		self.make_medications()
 		self.make_treatment_plan_templates()
@@ -46,6 +47,7 @@ class BootStrapTestData:
 		self.make_custom_doctypes()
 		self.make_clinical_masters()
 		self.make_patient_allergies()
+		self.make_clinical_questionnaires()
 		self.make_abdm_settings()
 
 	def make_abdm_settings(self):
@@ -65,6 +67,127 @@ class BootStrapTestData:
 			}
 		]
 		self.make_records(["name"], records)
+
+	def make_answer_codes(self):
+		systems = [
+			{"doctype": "Code System", "code_system": system, "uri": f"urn:test:{index}"}
+			for index, system in enumerate(("_Test Answer Codes", "_Test Other Codes"))
+		]
+		self.make_records(["code_system"], systems)
+		codes = [
+			("_Test Answer Codes", "T", "Thin build"),
+			("_Test Answer Codes", "M", "Medium build"),
+			("_Test Other Codes", "X", "Other"),
+		]
+		records = [
+			{"doctype": "Code Value", "code_system": system, "code_value": code, "display": display}
+			for system, code, display in codes
+		]
+		self.make_records(["code_system", "code_value"], records)
+
+	def make_clinical_questionnaires(self):
+		self.make_answer_codes()
+		options = [
+			{
+				"link_id": "frame",
+				"display": "Thin",
+				"code": "T-_Test Answer Codes",
+				"score_group": "_Test Air",
+				"score": 2,
+			},
+			{
+				"link_id": "frame",
+				"display": "Medium",
+				"code": "M-_Test Answer Codes",
+				"score_group": "_Test Fire",
+				"score": 2,
+			},
+			{"link_id": "sleep", "display": "Light", "score_group": "_Test Air", "score": 1},
+			{"link_id": "sleep", "display": "Sound", "score_group": "_Test Earth", "score": 1},
+			{"link_id": "smoker", "display": "Yes"},
+			{"link_id": "smoker", "display": "No"},
+		]
+		items = [
+			{"link_id": "frame", "text": "Body frame", "group_label": "Body"},
+			{"link_id": "sleep", "text": "Sleep", "group_label": "Body"},
+			{"link_id": "smoker", "text": "Smokes", "required": 1},
+		]
+		groups = [{"score_group": group} for group in ("_Test Air", "_Test Fire", "_Test Earth")]
+		clinical_questionnaire = {
+			"doctype": "Clinical Questionnaire",
+			"answer_code_system": "_Test Answer Codes",
+			"items": items,
+			"answer_options": options,
+			"scores": groups,
+		}
+		records = [
+			{
+				**clinical_questionnaire,
+				"title": "_Test Clinical Questionnaire",
+				"status": "Active",
+				"applies_to": [{"document_type": "Patient"}],
+			},
+			{**clinical_questionnaire, "title": "_Test Draft Clinical Questionnaire", "status": "Draft"},
+		]
+		self.make_records(["title"], records)
+		self.make_scored_clinical_questionnaire(clinical_questionnaire)
+
+	def make_scored_clinical_questionnaire(self, clinical_questionnaire):
+		"""Score Observations need a company, read from the user's default."""
+		for user in ("gp@marleyhealth.io", "nurse@marleyhealth.io"):
+			frappe.defaults.set_user_default("company", "_Test Company", user)
+		band = {
+			"permitted_data_type": "Numeric",
+			"applies_to": "All",
+			"age": "All",
+			"show_indicator_on_report": 1,
+		}
+		template = {
+			"doctype": "Observation Template",
+			"observation": "_Test Air Score",
+			"abbr": "_TAS",
+			"observation_category": "Survey",
+			"permitted_data_type": "Numeric",
+			"observation_reference_range": [
+				{**band, "reference_from": "0", "reference_to": "1", "short_interpretation": "Low"},
+				{**band, "reference_from": "2", "reference_to": "3", "short_interpretation": "High"},
+			],
+		}
+		text_template = {
+			"doctype": "Observation Template",
+			"observation": "_Test Text Score",
+			"abbr": "_TTS",
+			"observation_category": "Survey",
+			"permitted_data_type": "Text",
+		}
+		self.make_records(["observation"], [template, text_template])
+		options = [
+			{**option, "alert": option["display"] == "Medium"}
+			for option in clinical_questionnaire["answer_options"]
+		]
+		scored = {
+			**clinical_questionnaire,
+			"title": "_Test Scored Clinical Questionnaire",
+			"status": "Active",
+			"answer_options": options,
+			"applies_to": [{"document_type": "Patient"}],
+			"scores": [
+				{"score_group": "_Test Air", "observation_template": "_Test Air Score"},
+				{"score_group": "_Test Fire"},
+				{"score_group": "_Test Earth"},
+			],
+		}
+		self.make_records(["title"], [scored])
+		practitioner = {
+			"doctype": "Healthcare Practitioner",
+			"name": "_Test Clinical Questionnaire Practitioner",
+			"first_name": "_Test",
+			"last_name": "Clinical Questionnaire Practitioner",
+			"gender": "Female",
+			"department": "_Test Medical Department",
+			"user_id": "scale.practitioner@marleyhealth.io",
+		}
+		self.make_records(["name"], [practitioner])
 
 	def make_clinical_masters(self):
 		from healthcare.setup import create_clinical_note_types, create_intake_output_types
@@ -245,6 +368,52 @@ class BootStrapTestData:
 		]
 		self.make_records(["plan_name"], records)
 
+	def make_therapy_package_prices(self):
+		price_lists = [
+			{
+				"doctype": "Price List",
+				"price_list_name": "_Test Therapy Package Prices",
+				"currency": "INR",
+				"selling": 1,
+			},
+			{
+				"doctype": "Price List",
+				"price_list_name": "_Test Therapy Package Prices 2",
+				"currency": "INR",
+				"selling": 1,
+			},
+		]
+		self.make_records(["price_list_name"], price_lists)
+		item_prices = [
+			{
+				"doctype": "Item Price",
+				"item_code": "Complete Rehab",
+				"price_list": "_Test Therapy Package Prices",
+				"price_list_rate": 7500,
+			},
+			{
+				"doctype": "Item Price",
+				"item_code": "Complete Rehab",
+				"price_list": "_Test Therapy Package Prices 2",
+				"price_list_rate": 8500,
+			},
+		]
+		self.make_records(["item_code", "price_list"], item_prices)
+		pricing_rules = [
+			{
+				"doctype": "Pricing Rule",
+				"name": "_Test Therapy Package Discount",
+				"title": "_Test Therapy Package Discount",
+				"apply_on": "Item Code",
+				"items": [{"item_code": "Complete Rehab"}],
+				"selling": 1,
+				"for_price_list": "_Test Therapy Package Prices 2",
+				"rate_or_discount": "Discount Percentage",
+				"discount_percentage": 10,
+			},
+		]
+		self.make_records(["title"], pricing_rules)
+
 	def make_therapy_types(self):
 		records = [
 			{
@@ -347,6 +516,33 @@ class BootStrapTestData:
 			},
 			{
 				"doctype": "Observation Template",
+				"observation": "_Test Observation Shared Item",
+				"abbr": "OSI",
+				"item_code": "_Test Observation Shared Item",
+				"observation_category": "Laboratory",
+				"permitted_data_type": "Quantity",
+				"permitted_unit": "mg / dl",
+				"item_group": "Services",
+				"sample_collection_required": 0,
+				"is_billable": 1,
+				"rate": 300,
+			},
+			{
+				# Shares the item of the template above.
+				"doctype": "Observation Template",
+				"observation": "_Test Observation Shared Item Retest",
+				"abbr": "OSIR",
+				"link_existing_item": 1,
+				"item": "_Test Observation Shared Item",
+				"observation_category": "Laboratory",
+				"permitted_data_type": "Quantity",
+				"permitted_unit": "mg / dl",
+				"sample_collection_required": 0,
+				"is_billable": 1,
+				"rate": 300,
+			},
+			{
+				"doctype": "Observation Template",
 				"observation": "_Test Observation Grouped with Sample",
 				"abbr": "OG",
 				"item_code": "_Test Observation Grouped with Sample",
@@ -423,6 +619,25 @@ class BootStrapTestData:
 				"sample_collection_required": 0,
 				"is_billable": 1,
 				"rate": 300,
+			},
+			{
+				# One part waits for a sample, the other doesn't.
+				"doctype": "Observation Template",
+				"observation": "_Test Observation Grouped Mixed",
+				"abbr": "OGM",
+				"item_code": "_Test Observation Grouped Mixed",
+				"has_component": 1,
+				"observation_category": "Laboratory",
+				"permitted_data_type": "Quantity",
+				"permitted_unit": "mg / dl",
+				"item_group": "Services",
+				"sample_collection_required": 1,
+				"is_billable": 1,
+				"rate": 300,
+				"observation_component": [
+					{"observation_template": "_Test Observation with Sample", "abbr": "OWS"},
+					{"observation_template": "_Test Observation without Sample", "abbr": "OWOS"},
+				],
 			},
 			{
 				"doctype": "Observation Template",
@@ -576,6 +791,21 @@ class BootStrapTestData:
 						"op_consulting_charge": 200,
 						"inpatient_visit_charge_item": "HLC-SI-002",
 						"ip_consulting_charge": 200,
+					},
+				],
+			},
+			{
+				"doctype": "Appointment Type",
+				"appointment_type": "_Test Appointment Type with Free Items",
+				"allow_booking_for": "Practitioner",
+				"medical_department": "_Test Medical Department",
+				"default_duration": 20,
+				"items": [
+					{
+						"dt": "Medical Department",
+						"dn": "_Test Medical Department",
+						"op_consulting_charge_item": "HLC-SI-001",
+						"op_consulting_charge": 0,
 					},
 				],
 			},
@@ -753,6 +983,16 @@ class BootStrapTestData:
 			},
 			{
 				"doctype": "User",
+				"email": "billing@marleyhealth.io",
+				"first_name": "Billing",
+				"password": "password",
+				"roles": [  # may invoice and list Medication Requests, but has no role on Patient
+					{"doctype": "Has Role", "role": "Accounts User"},
+					{"doctype": "Has Role", "role": "Healthcare Administrator"},
+				],
+			},
+			{
+				"doctype": "User",
 				"email": "lab_approver@marleyhealth.io",
 				"first_name": "approver",
 				"password": "password",
@@ -765,6 +1005,19 @@ class BootStrapTestData:
 				"password": "password",
 				"roles": [{"doctype": "Has Role", "role": "Patient"}],
 			},
+			{
+				"doctype": "User",
+				"email": "scale.practitioner@marleyhealth.io",
+				"first_name": "Clinical Questionnaire Practitioner",
+				"password": "password",
+			},
+			{
+				"doctype": "User",
+				"email": "healthcare.admin@marleyhealth.io",
+				"first_name": "Healthcare Administrator",
+				"password": "password",
+				"roles": [{"doctype": "Has Role", "role": "Healthcare Administrator"}],
+			},
 		]
 		self.make_records(["email"], records)
 		for record in records:  # a reused site may hold the account without its role
@@ -772,6 +1025,33 @@ class BootStrapTestData:
 			if missing := roles - set(frappe.get_roles(record["email"])):
 				frappe.get_doc("User", record["email"]).add_roles(*missing)
 		frappe.defaults.set_user_default("company", "_Test Company", "nurse@marleyhealth.io")
+		self.make_portal_users()
+
+	def make_portal_users(self):
+		records = [
+			{
+				"doctype": "User",
+				"name": "portal-patient-user",
+				"email": "portal_id_patient@marleyhealth.io",
+				"first_name": "portal_patient",
+				"user_type": "Website User",
+				"send_welcome_email": 0,
+			},
+			{
+				"doctype": "User",
+				"name": "portal-other-user",
+				"email": "portal_id_other@marleyhealth.io",
+				"first_name": "portal_other",
+				"user_type": "Website User",
+				"send_welcome_email": 0,
+			},
+		]
+		for record in records:
+			if frappe.db.exists("User", record["name"]):
+				continue
+			user = frappe.get_doc(record)
+			user.flags.random_id = True
+			user.insert(set_name=record["name"], ignore_permissions=True)
 
 	def make_module_profiles(self):
 		records = [
@@ -865,11 +1145,34 @@ class BootStrapTestData:
 			},
 			{
 				"doctype": "Patient",
+				"name": "_Test Observation Order Patient",
+				"first_name": "_Test Observation Order Patient",
+				"sex": "Female",
+				"customer_group": "Individual",
+			},
+			{
+				"doctype": "Patient",
 				"name": "_Test Allergic Patient",
 				"first_name": "_Test Allergic Patient",
 				"sex": "Female",
 				"customer_group": "Individual",
 				"allergies": "Latex",
+			},
+			{
+				"doctype": "Patient",
+				"name": "_Test Bed Rent Patient",
+				"first_name": "_Test Bed Rent Patient",
+				"sex": "Female",
+				"customer_group": "Individual",
+			},
+			{
+				"doctype": "Patient",
+				"name": "_Test Portal Patient",
+				"first_name": "_Test Portal Patient",
+				"sex": "Female",
+				"customer_group": "Individual",
+				"email": "portal_id_patient@marleyhealth.io",
+				"user_id": "portal-patient-user",
 			},
 		]
 		self.make_records(["name"], records)

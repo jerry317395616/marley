@@ -7,7 +7,7 @@ import json
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import add_days, get_link_to_form, getdate
+from frappe.utils import add_days, cint, get_link_to_form, getdate
 
 from erpnext.setup.doctype.employee.employee import get_holiday_list_for_employee
 
@@ -17,12 +17,18 @@ class FeeValidity(Document):
 		self.update_status()
 
 	def update_status(self):
-		if getdate(self.valid_till) < getdate():
-			self.status = "Expired"
-		elif self.visited == self.max_visits:
+		"""Completed means the free visits are used up, so it outlasts the end date.
+		Expired means the time ran out with visits left."""
+		if self.is_used_up():
 			self.status = "Completed"
+		elif getdate(self.valid_till) < getdate():
+			self.status = "Expired"
 		else:
 			self.status = "Active"
+
+	def is_used_up(self):
+		# a validity made by hand can have no visits set
+		return cint(self.max_visits) > 0 and cint(self.visited) >= cint(self.max_visits)
 
 
 VISIT_DOCTYPES = ("Patient Appointment", "Patient Encounter")
@@ -303,9 +309,7 @@ def manage_fee_validity(visit):
 		)
 		if is_visit_cancelled(visit) and fee_validity.visited > 0:
 			fee_validity.visited -= 1
-			frappe.db.delete(
-				"Fee Validity Reference", {"reference_dt": visit.doctype, "reference_dn": visit.name}
-			)
+			remove_visit_reference(fee_validity, visit)
 		elif fee_validity.status != "Active":
 			return
 		elif visit.name != fee_validity.reference_dn and not exists:
@@ -331,16 +335,25 @@ def manage_fee_validity(visit):
 		)
 		if free_visit_validity:
 			fee_validity = frappe.get_doc("Fee Validity", free_visit_validity, for_update=True)
-			frappe.db.delete(
-				"Fee Validity Reference", {"reference_dt": visit.doctype, "reference_dn": visit.name}
-			)
-			if fee_validity.visited > 0:
-				fee_validity.visited -= 1
-				fee_validity.save(ignore_permissions=True)
+			remove_visit_reference(fee_validity, visit)
+			fee_validity.visited = max(fee_validity.visited - 1, 0)
+			fee_validity.save(ignore_permissions=True)
 
 		fee_validity = create_fee_validity(visit)
 
 	return fee_validity
+
+
+def remove_visit_reference(fee_validity, visit):
+	"""Remove the row from the document, because the save inserts again a row that is deleted only in the database"""
+	fee_validity.set(
+		"reference_visits",
+		[
+			row
+			for row in fee_validity.reference_visits
+			if (row.reference_dt, row.reference_dn) != (visit.doctype, visit.name)
+		],
+	)
 
 
 def cancel_fee_validity(visit):
@@ -456,10 +469,15 @@ def query_fee_validity(reference_dn, date, ignore_status=False, reference_dt="Pa
 
 
 def update_validity_status():
-	# update the status of fee validity daily
-	validities = frappe.db.get_all("Fee Validity", {"status": ["not in", ["Expired", "Cancelled"]]})
+	"""Only an Active validity can expire. Completed is used up and stays so; the
+	visit count changes only through a save, so validate keeps it right."""
+	validities = frappe.get_all(
+		"Fee Validity",
+		filters={"status": "Active", "valid_till": ["<", getdate()]},
+		pluck="name",
+	)
 
 	for fee_validity in validities:
-		fee_validity_doc = frappe.get_doc("Fee Validity", fee_validity.name)
+		fee_validity_doc = frappe.get_doc("Fee Validity", fee_validity)
 		fee_validity_doc.update_status()
 		fee_validity_doc.save()

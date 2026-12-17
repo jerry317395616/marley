@@ -1,11 +1,15 @@
 # isort: skip_file
+import click
 import frappe
 from frappe import _
-from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+from frappe.custom.doctype.custom_field.custom_field import create_custom_fields, delete_custom_fields
 
 from erpnext.setup.utils import insert_record
 
 from healthcare.healthcare.doctype.allergy.allergy_seed import create_allergies
+from healthcare.healthcare.doctype.clinical_questionnaire.clinical_questionnaire_seed import (
+	create_clinical_questionnaires,
+)
 from healthcare.healthcare.doctype.medication_class.medication_class_seed import (
 	create_medication_classes,
 )
@@ -106,6 +110,13 @@ data = {
 				"options": "Healthcare Practitioner",
 				"insert_after": "reference_dn",
 				"read_only": True,
+			},
+			{
+				"fieldname": "patient",
+				"label": "Patient",
+				"fieldtype": "Link",
+				"options": "Patient",
+				"insert_after": "practitioner",
 			},
 			{
 				"fieldname": "medical_department",
@@ -283,6 +294,8 @@ def setup_healthcare():
 
 	frappe.clear_cache()
 
+	click.secho("Thank you for installing Marley Healthcare!", fg="green")
+
 
 def setup_domain():
 	"""
@@ -310,6 +323,7 @@ def before_uninstall():
 	"""
 	Remove Custom Fields, portal menu items, domain
 	"""
+	delete_custom_fields(data["custom_fields"])
 	delete_custom_records()
 	remove_portal_settings_menu_items()
 
@@ -347,6 +361,7 @@ def create_custom_records():
 	setup_patient_history_settings()
 	setup_service_request_masters()
 	setup_code_systems()
+	create_clinical_questionnaires()
 	setup_order_status_codes()
 	setup_observation_reference_types()
 	create_procedure_safety_questions()
@@ -1207,8 +1222,8 @@ def get_patient_history_config():
 			"encounter_date",
 			[
 				{"label": "Healthcare Practitioner", "fieldname": "practitioner", "fieldtype": "Link"},
-				{"label": "Symptoms", "fieldname": "symptoms", "fieldtype": "Table Multiselect"},
-				{"label": "Diagnosis", "fieldname": "diagnosis", "fieldtype": "Table Multiselect"},
+				{"label": "Symptoms", "fieldname": "symptoms", "fieldtype": "Table MultiSelect"},
+				{"label": "Diagnosis", "fieldname": "diagnosis", "fieldtype": "Table MultiSelect"},
 				{"label": "Drug Prescription", "fieldname": "drug_prescription", "fieldtype": "Table"},
 				{"label": "Lab Tests", "fieldname": "lab_test_prescription", "fieldtype": "Table"},
 				{"label": "Clinical Procedures", "fieldname": "procedure_prescription", "fieldtype": "Table"},
@@ -1222,11 +1237,7 @@ def get_patient_history_config():
 				{"label": "Procedure Template", "fieldname": "procedure_template", "fieldtype": "Link"},
 				{"label": "Healthcare Practitioner", "fieldname": "practitioner", "fieldtype": "Link"},
 				{"label": "Notes", "fieldname": "notes", "fieldtype": "Small Text"},
-				{
-					"label": "Service Unit",
-					"fieldname": "service_unit",
-					"fieldtype": "Healthcare Service Unit",
-				},
+				{"label": "Service Unit", "fieldname": "service_unit", "fieldtype": "Link"},
 				{"label": "Start Time", "fieldname": "start_time", "fieldtype": "Time"},
 				{"label": "Sample", "fieldname": "sample", "fieldtype": "Link"},
 			],
@@ -1251,7 +1262,7 @@ def get_patient_history_config():
 					"fieldname": "sensitivity_test_items",
 					"fieldtype": "Table",
 				},
-				{"label": "Comments", "fieldname": "lab_test_comment", "fieldtype": "Table"},
+				{"label": "Comments", "fieldname": "lab_test_comment", "fieldtype": "Text"},
 			],
 		),
 		"Therapy Session": (
@@ -1261,7 +1272,7 @@ def get_patient_history_config():
 				{"label": "Healthcare Practitioner", "fieldname": "practitioner", "fieldtype": "Link"},
 				{"label": "Therapy Plan", "fieldname": "therapy_plan", "fieldtype": "Link"},
 				{"label": "Duration", "fieldname": "duration", "fieldtype": "Int"},
-				{"label": "Location", "fieldname": "location", "fieldtype": "Link"},
+				{"label": "Location", "fieldname": "location", "fieldtype": "Select"},
 				{"label": "Healthcare Service Unit", "fieldname": "service_unit", "fieldtype": "Link"},
 				{"label": "Start Time", "fieldname": "start_time", "fieldtype": "Time"},
 				{"label": "Exercises", "fieldname": "exercises", "fieldtype": "Table"},
